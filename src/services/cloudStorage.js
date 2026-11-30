@@ -36,10 +36,21 @@ const CLOUD_RECORD_PAGE_SIZE = 1000;
  * The exact count is read once so a project-level PostgREST row cap below the
  * requested page size cannot make a truncated response look like completion.
  */
-export async function collectCloudRecordPages(fetchPage, { pageSize = CLOUD_RECORD_PAGE_SIZE, verifyCount = null } = {}) {
+export async function collectCloudRecordPages(fetchPage, { pageSize = CLOUD_RECORD_PAGE_SIZE, verifyCount = null, getSnapshotVersion = null } = {}) {
   if (typeof fetchPage !== 'function') throw new Error('A cloud page loader is required.');
   if (!Number.isSafeInteger(pageSize) || pageSize < 1) throw new Error('pageSize must be a positive safe integer.');
   if (verifyCount !== null && typeof verifyCount !== 'function') throw new Error('verifyCount must be a function when provided.');
+  if (getSnapshotVersion !== null && typeof getSnapshotVersion !== 'function') throw new Error('getSnapshotVersion must be a function when provided.');
+
+  const readSnapshotVersion = async () => {
+    const snapshot = await getSnapshotVersion();
+    if (snapshot?.error) throw snapshot.error;
+    const version = snapshot?.version;
+    return version == null || version === '' ? null : String(version);
+  };
+  // A missing revision RPC is tolerated only for compatibility with Supabase
+  // projects that have not yet applied the additive snapshot-revision migration.
+  const initialSnapshotVersion = getSnapshotVersion ? await readSnapshotVersion() : null;
 
   const rows = [];
   let afterRecordId = null;
@@ -93,6 +104,13 @@ export async function collectCloudRecordPages(fetchPage, { pageSize = CLOUD_RECO
     }
   }
 
+  if (getSnapshotVersion) {
+    const finalSnapshotVersion = await readSnapshotVersion();
+    if (finalSnapshotVersion !== initialSnapshotVersion) {
+      throw new Error(`Cloud records changed during pagination (snapshot revision ${initialSnapshotVersion ?? 'unavailable'} -> ${finalSnapshotVersion ?? 'unavailable'}); refusing to return a mixed snapshot.`);
+    }
+  }
+
   return rows;
 }
 
@@ -124,6 +142,18 @@ export async function getCloudRecords({ workspaceId, entityType, includeDeleted 
       const { count, error } = await applyScope(client.from('cloud_records')
         .select('record_id', { count: 'exact', head: true }));
       return { count, error };
+    },
+    getSnapshotVersion: async () => {
+      const { data, error } = await client.rpc('get_cloud_record_revision', {
+        p_workspace_id: workspaceId,
+        p_entity_type: entityType,
+      });
+      // Keep older Supabase projects working until the additive revision migration
+      // has been rehearsed and applied. All other RPC errors remain fail-closed.
+      if (error?.code === 'PGRST202' || error?.code === '42883') {
+        return { version: null, error: null };
+      }
+      return { version: data, error };
     },
   });
 }
