@@ -216,3 +216,99 @@ end;
 $auth_test$;
 
 reset role;
+
+
+-- A workspace/entity revision changes on every committed cloud-row mutation.
+-- The revision RPC is member-scoped, while the revision table itself is not
+-- directly readable by authenticated clients.
+set role authenticated;
+select pg_catalog.set_config('request.jwt.claim.sub', '20000000-0000-4000-8000-000000000001', false);
+
+do $snapshot_revision_test$
+declare
+  v_workspace uuid := '10000000-0000-4000-8000-000000000001';
+  v_before bigint;
+  v_after_insert bigint;
+  v_after_update bigint;
+  v_after_soft_delete bigint;
+begin
+  v_before := public.get_cloud_record_revision(v_workspace, 'products');
+
+  insert into public.cloud_records (
+    workspace_id, entity_type, record_id, payload, device_id,
+    updated_by, updated_at, deleted_at, last_operation_id
+  )
+  values (
+    v_workspace, 'products', 'snapshot-revision-product',
+    '{"stock":3}'::jsonb, 'revision-test-device', auth.uid(),
+    pg_catalog.clock_timestamp(), null, null
+  );
+
+  v_after_insert := public.get_cloud_record_revision(v_workspace, 'products');
+  if v_after_insert <> v_before + 1 then
+    raise exception 'Cloud insert did not increment the workspace/entity revision exactly once.';
+  end if;
+
+  update public.cloud_records
+  set payload = '{"stock":4}'::jsonb,
+      updated_by = auth.uid(),
+      updated_at = pg_catalog.clock_timestamp()
+  where workspace_id = v_workspace
+    and entity_type = 'products'
+    and record_id = 'snapshot-revision-product';
+
+  v_after_update := public.get_cloud_record_revision(v_workspace, 'products');
+  if v_after_update <> v_after_insert + 1 then
+    raise exception 'Cloud update did not increment the workspace/entity revision exactly once.';
+  end if;
+
+  update public.cloud_records
+  set deleted_at = pg_catalog.clock_timestamp(),
+      updated_by = auth.uid(),
+      updated_at = pg_catalog.clock_timestamp()
+  where workspace_id = v_workspace
+    and entity_type = 'products'
+    and record_id = 'snapshot-revision-product';
+
+  v_after_soft_delete := public.get_cloud_record_revision(v_workspace, 'products');
+  if v_after_soft_delete <> v_after_update + 1 then
+    raise exception 'Cloud soft delete did not increment the workspace/entity revision exactly once.';
+  end if;
+end;
+$snapshot_revision_test$;
+
+-- A non-member cannot inspect workspace revision metadata.
+select pg_catalog.set_config('request.jwt.claim.sub', '20000000-0000-4000-8000-000000000004', false);
+
+do $snapshot_revision_membership_test$
+begin
+  begin
+    perform public.get_cloud_record_revision(
+      '10000000-0000-4000-8000-000000000001',
+      'products'
+    );
+    raise exception 'Expected a non-member to be denied workspace revision access.';
+  exception
+    when sqlstate '42501' then null;
+  end;
+end;
+$snapshot_revision_membership_test$;
+
+-- The revision table is private implementation state, not a client API.
+select pg_catalog.set_config('request.jwt.claim.sub', '20000000-0000-4000-8000-000000000001', false);
+
+do $snapshot_revision_table_privileges_test$
+begin
+  begin
+    perform revision
+    from public.cloud_record_workspace_revisions
+    where workspace_id = '10000000-0000-4000-8000-000000000001'
+      and entity_type = 'products';
+    raise exception 'Expected direct access to the revision table to be denied.';
+  exception
+    when insufficient_privilege then null;
+  end;
+end;
+$snapshot_revision_table_privileges_test$;
+
+reset role;
