@@ -120,3 +120,62 @@ test('cloud pagination returns rows when the exact count is stable through the f
   });
   assert.deepEqual(rows.map(row => row.record_id), allRows.map(row => row.record_id));
 });
+
+
+test('cloud pagination rejects a mixed snapshot when the row count stays stable but the revision changes', async () => {
+  const allRows = makeRows(0, 3);
+  let revisionReads = 0;
+  await assert.rejects(
+    collectCloudRecordPages(async request => {
+      const remaining = allRows.filter(row => (
+        request.afterRecordId === null || row.record_id > request.afterRecordId
+      ));
+      return {
+        data: remaining.slice(0, 2),
+        count: request.includeCount ? allRows.length : null,
+        error: null,
+      };
+    }, {
+      pageSize: 2,
+      verifyCount: async () => ({ count: allRows.length, error: null }),
+      getSnapshotVersion: async () => ({
+        version: String(++revisionReads === 1 ? 7 : 8),
+        error: null,
+      }),
+    }),
+    /snapshot revision 7 -> 8/,
+  );
+  assert.equal(revisionReads, 2);
+});
+
+test('cloud pagination accepts a stable server revision across all pages', async () => {
+  const allRows = makeRows(0, 3);
+  const rows = await collectCloudRecordPages(async request => {
+    const remaining = allRows.filter(row => (
+      request.afterRecordId === null || row.record_id > request.afterRecordId
+    ));
+    return {
+      data: remaining.slice(0, 2),
+      count: request.includeCount ? allRows.length : null,
+      error: null,
+    };
+  }, {
+    pageSize: 2,
+    verifyCount: async () => ({ count: allRows.length, error: null }),
+    getSnapshotVersion: async () => ({ version: '12', error: null }),
+  });
+  assert.deepEqual(rows.map(row => row.record_id), allRows.map(row => row.record_id));
+});
+
+test('cloud pagination keeps count-only compatibility when the revision RPC is not deployed yet', async () => {
+  const allRows = makeRows(0, 2);
+  const rows = await collectCloudRecordPages(async request => ({
+    data: allRows,
+    count: request.includeCount ? allRows.length : null,
+    error: null,
+  }), {
+    verifyCount: async () => ({ count: allRows.length, error: null }),
+    getSnapshotVersion: async () => ({ version: null, error: null }),
+  });
+  assert.deepEqual(rows.map(row => row.record_id), allRows.map(row => row.record_id));
+});
