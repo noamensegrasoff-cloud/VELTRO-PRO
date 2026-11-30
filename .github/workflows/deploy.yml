@@ -81,7 +81,8 @@ jobs:
             -f /workspace/supabase/migrations/20261105231118_tighten_cloud_record_compare_and_swap_missing_rows.sql \
             -f /workspace/supabase/migrations/20261105231155_add_cloud_record_sync_operation_idempotency.sql \
             -f /workspace/supabase/migrations/20261113082500_require_cloud_record_sync_operation_id.sql \
-            -f /workspace/supabase/migrations/20261114095000_add_cloud_record_sync_operation_ledger.sql
+            -f /workspace/supabase/migrations/20261114095000_add_cloud_record_sync_operation_ledger.sql \\
+            -f /workspace/supabase/migrations/20261130100000_add_cloud_record_snapshot_revision.sql
       - name: Verify delayed retries, CAS conflicts, and RLS enforcement
         run: |
           docker run --rm --network host \
